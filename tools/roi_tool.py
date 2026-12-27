@@ -16,8 +16,8 @@ class ROISelector:
     def __init__(self, img, category_name):
         self.img = img
         self.category_name = category_name
-        self.anchor = None          # (x1, y1, x2, y2) of the anchor
-        self.regions = []           # list of (name, (x1, y1, x2, y2))
+        self.anchor = None
+        self.regions = []          # list of (name, lines, (x1, y1, x2, y2))
         self.drawing = False
         self.start = None
         self.current = None
@@ -50,25 +50,30 @@ class ROISelector:
         print("Instructions:")
         print("  - First, drag a rectangle around the ANCHOR element")
         print("  - Then drag rectangles around each ROI field")
+        print("  - When prompted for a name, type 'Name' for a single-line field")
+        print("    or 'Name:3' to split the box into 3 horizontal lines")
         print("  - 'z' = undo last region, 'a' = redo anchor, 's' = save & quit, ESC = quit")
 
         while True:
             display = self.img.copy()
 
-            # Draw anchor in red
             if self.anchor is not None:
                 ax1, ay1, ax2, ay2 = self.anchor
                 cv2.rectangle(display, (ax1, ay1), (ax2, ay2), (0, 0, 255), 2)
                 cv2.putText(display, "ANCHOR", (ax1, max(ay1 - 6, 12)),
                             cv2.FONT_HERSHEY_SIMPLEX, 0.5, (0, 0, 255), 1)
 
-            # Draw committed regions in green
-            for name, (x1, y1, x2, y2) in self.regions:
+            for name, lines, (x1, y1, x2, y2) in self.regions:
                 cv2.rectangle(display, (x1, y1), (x2, y2), (0, 255, 0), 2)
-                cv2.putText(display, name, (x1, max(y1 - 6, 12)),
+                label = f"{name} ({lines})" if lines > 1 else name
+                cv2.putText(display, label, (x1, max(y1 - 6, 12)),
                             cv2.FONT_HERSHEY_SIMPLEX, 0.5, (0, 255, 0), 1)
+                if lines > 1:
+                    band_h = (y2 - y1) / lines
+                    for i in range(1, lines):
+                        yy = int(y1 + band_h * i)
+                        cv2.line(display, (x1, yy), (x2, yy), (0, 255, 0), 1)
 
-            # Draw in-progress rectangle in orange
             if self.drawing and self.start and self.current:
                 cv2.rectangle(display, self.start, self.current, (0, 200, 255), 2)
 
@@ -82,14 +87,28 @@ class ROISelector:
                     self.anchor = rect
                     print(f"  anchor set -> {rect}")
                 else:
-                    name = input(f"Name for region {rect} (empty = cancel): ").strip()
-                    if name:
-                        self.regions.append((name, rect))
-                        print(f"  added: {name} -> {rect}")
+                    prompt = f"Name[:lines] for region {rect} (empty = cancel): "
+                    raw = input(prompt).strip()
+                    if raw:
+                        if ":" in raw:
+                            name, _, n = raw.partition(":")
+                            try:
+                                lines = int(n)
+                                if lines < 1:
+                                    lines = 1
+                            except ValueError:
+                                lines = 1
+                            name = name.strip()
+                        else:
+                            name = raw
+                            lines = 1
+                        if name:
+                            self.regions.append((name, lines, rect))
+                            print(f"  added: {name} (lines={lines}) -> {rect}")
                 continue
 
             key = cv2.waitKey(30) & 0xFF
-            if key == 27:      # ESC
+            if key == 27:
                 break
             if key == ord('z'):
                 if self.regions:
@@ -134,14 +153,16 @@ def main():
     ax, ay = anchor[0], anchor[1]
 
     print("\n" + "=" * 60)
-    print(f'# Anchor for "{category}" (top-left corner on normalized 1080-wide image):')
-    print(f'#   anchor box = {anchor}, anchor top-left = ({ax}, {ay})')
-    print()
+    print(f'# Anchor for "{category}": anchor_pos=({ax}, {ay})')
     print(f'    "{category}": {{')
     print(f'        "anchor_pos": ({ax}, {ay}),')
     print(f'        "offsets": {{')
-    for name, (x1, y1, x2, y2) in regions:
-        print(f'            "{name}": ({x1 - ax}, {y1 - ay}, {x2 - ax}, {y2 - ay}),')
+    for name, lines, (x1, y1, x2, y2) in regions:
+        ox1, oy1, ox2, oy2 = x1 - ax, y1 - ay, x2 - ax, y2 - ay
+        if lines > 1:
+            print(f'            "{name}": ({ox1}, {oy1}, {ox2}, {oy2}, {lines}),')
+        else:
+            print(f'            "{name}": ({ox1}, {oy1}, {ox2}, {oy2}),')
     print("        },")
     print("    },")
     print("=" * 60)

@@ -8,11 +8,10 @@ import json
 
 from paddleocr import TextRecognition
 
+from visages_list import match_visage
+
 REF_WIDTH = 1080
 TEMPLATE_THRESHOLD = 0.75
-MULTILINE_HEIGHT = 40
-LINE_MIN_GAP = 3
-LINE_MIN_HEIGHT = 8
 
 TEMPLATES = {
     "main_stats": "templates/main_stats.png",
@@ -23,6 +22,9 @@ TEMPLATES = {
     "buddy": "templates/buddy.png",
 }
 
+# Each ROI value is either:
+#   (x1, y1, x2, y2)             -> single-line
+#   (x1, y1, x2, y2, n_lines)    -> split vertically into n_lines equal bands
 ANCHOR_ROIS = {
     "main_stats": {
         "anchor_pos": (726, 367),
@@ -34,7 +36,6 @@ ANCHOR_ROIS = {
             "Elemental Attack": (218, -35, 279, -17),
             "Elemental Critical Damage": (213, -9, 278, 7),
             "Element Percentage": (212, 13, 279, 34),
-            "Insights": (290, 53, 317, 77),
             "Character Level": (50, -176, 136, -153),
         },
     },
@@ -60,10 +61,10 @@ ANCHOR_ROIS = {
         },
     },
     "visages": {
-        "anchor_pos": (666, 306),
+        "anchor_pos": (667, 308),
         "offsets": {
-            "Core Visage": (-457, -43, -281, -4),
-            "Visage Power Level": (62, -250, 117, -230),
+            "Core Visage": (-455, -49, -280, -10, 2),
+            "Visage Power Level": (64, -253, 124, -230),
         },
     },
     "engravings": {
@@ -128,46 +129,19 @@ def classify_image(img_bgr, templates=TEMPLATES, threshold=TEMPLATE_THRESHOLD):
 
 def resolve_rois(anchor_pos, offsets):
     ax, ay = anchor_pos
-    return {
-        name: (ax + ox1, ay + oy1, ax + ox2, ay + oy2)
-        for name, (ox1, oy1, ox2, oy2) in offsets.items()
-    }
+    out = {}
+    for name, spec in offsets.items():
+        if len(spec) == 5:
+            ox1, oy1, ox2, oy2, lines = spec
+        else:
+            ox1, oy1, ox2, oy2 = spec
+            lines = 1
+        out[name] = (ax + ox1, ay + oy1, ax + ox2, ay + oy2, lines)
+    return out
 
 
 def make_rec_only_ocr():
     return TextRecognition(model_name="PP-OCRv6_medium_rec")
-
-
-def split_lines(roi, min_gap=LINE_MIN_GAP, min_height=LINE_MIN_HEIGHT):
-    gray = cv2.cvtColor(roi, cv2.COLOR_BGR2GRAY) if roi.ndim == 3 else roi
-    bg = np.median(gray)
-    ink = (gray < bg - 30).astype(np.uint8)
-    row_sum = ink.sum(axis=1)
-
-    bands = []
-    in_line = False
-    start = 0
-    gap = 0
-    for y, v in enumerate(row_sum):
-        if v > 0:
-            if not in_line:
-                in_line = True
-                start = y
-            gap = 0
-        else:
-            if in_line:
-                gap += 1
-                if gap >= min_gap:
-                    end = y - gap + 1
-                    if end - start >= min_height:
-                        bands.append((start, end))
-                    in_line = False
-                    gap = 0
-    if in_line:
-        end = len(row_sum)
-        if end - start >= min_height:
-            bands.append((start, end))
-    return bands
 
 
 def recognize_single_line(rec_model, roi):
@@ -184,25 +158,31 @@ def recognize_single_line(rec_model, roi):
     return "".join(texts).strip()
 
 
-def ocr_roi(rec_model, roi):
+def ocr_roi(rec_model, roi, lines=1):
     if roi is None or roi.size == 0:
         return ""
-    if roi.shape[0] > MULTILINE_HEIGHT:
-        bands = split_lines(roi)
-        if len(bands) > 1:
-            parts = []
-            for ys, ye in bands:
-                part = recognize_single_line(rec_model, roi[ys:ye, :])
-                if part:
-                    parts.append(part)
-            return " | ".join(parts)
-    return recognize_single_line(rec_model, roi)
+    if lines <= 1:
+        return recognize_single_line(rec_model, roi)
+
+    h = roi.shape[0]
+    band_h = h / lines
+    parts = []
+    for i in range(lines):
+        y1 = int(round(i * band_h))
+        y2 = int(round((i + 1) * band_h))
+        if y2 <= y1:
+            continue
+        sub = roi[y1:y2, :]
+        text = recognize_single_line(rec_model, sub)
+        if text:
+            parts.append(text)
+    return " ".join(parts).strip()
 
 
 def extract_fields(img, rois, rec_model):
     out = {}
     h, w = img.shape[:2]
-    for field_name, (x1, y1, x2, y2) in rois.items():
+    for field_name, (x1, y1, x2, y2, lines) in rois.items():
         x1 = max(0, min(x1, w))
         x2 = max(0, min(x2, w))
         y1 = max(0, min(y1, h))
@@ -211,7 +191,7 @@ def extract_fields(img, rois, rec_model):
             out[field_name] = ""
             continue
         roi = img[y1:y2, x1:x2]
-        out[field_name] = ocr_roi(rec_model, roi)
+        out[field_name] = ocr_roi(rec_model, roi, lines=lines)
     return out
 
 
@@ -235,8 +215,15 @@ def process_image(img_path, player: PlayerData, rec_model):
     layout = ANCHOR_ROIS.get(category)
     if not layout or not layout["offsets"]:
         return player
+
     rois = resolve_rois(anchor_pos, layout["offsets"])
     fields = extract_fields(img, rois, rec_model)
+
+    if category == "visages" and "Core Visage" in fields:
+        match = match_visage(fields["Core Visage"])
+        if match:
+            fields["Core Visage"] = match
+
     player.add_category(category, fields)
     return player
 
