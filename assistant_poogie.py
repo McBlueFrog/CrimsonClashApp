@@ -241,6 +241,15 @@ async def send_csv_result(target, entry, round_map):
     return conflicts
 
 
+async def fetch_last_user_images(channel, user_id, max_scan=5):
+    async for msg in channel.history(limit=max_scan):
+        if msg.author.id != user_id:
+            continue
+        imgs = [a for a in msg.attachments if a.filename.lower().endswith((".png", ".jpg", ".jpeg", ".bmp", ".webp"))]
+        if imgs:
+            return imgs
+    return []
+
 @bot.tree.command(name="clash", description="Submit a character for specific rounds")
 @app_commands.describe(rounds="Rounds you're using this character for, e.g. 1,3,4")
 async def clash(interaction: discord.Interaction, rounds: str):
@@ -261,11 +270,7 @@ async def clash(interaction: discord.Interaction, rounds: str):
         return
 
     attachments = []
-    async for msg in interaction.channel.history(limit=1):
-        if msg.author.id == interaction.user.id and msg.attachments:
-            attachments = msg.attachments
-            break
-
+    attachments = await fetch_last_user_images(interaction.channel, interaction.user.id)
     if not attachments:
         await interaction.followup.send(
             "No recent message with images found. Upload screenshots first, then run this command.",
