@@ -3,6 +3,7 @@ import json
 import io
 import csv
 import discord
+import shutil
 from discord import app_commands
 from discord.ext import commands
 from pathlib import Path
@@ -45,6 +46,23 @@ def load_json(path, default):
 
 def save_json(path, data):
     path.write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")
+
+SUMMARY_CATEGORIES = [("main_stats", "Main stats"), ("visages", "Visage"), ("buddy", "Buddy")]
+
+
+def format_submission_summary(categories, rounds):
+    rounds_str = ", ".join(str(r) for r in sorted(rounds))
+    lines = [f"Submission processed and saved for rounds: {rounds_str}, pleae double check if they are correct"]
+    for key, label in SUMMARY_CATEGORIES:
+        fields = categories.get(key)
+        if not fields:
+            continue
+        lines.append(f"\n**{label}**")
+        for k, v in fields.items():
+            if v in ("", None):
+                continue
+            lines.append(f"- **{k.replace('_', ' ').title()}:** {v}")
+    return "\n".join(lines)
 
 
 CONFIG = load_json(CONFIG_PATH, {"input_channel_id": None, "output_channel_id": None})
@@ -357,12 +375,15 @@ async def clash(interaction: discord.Interaction, rounds: str):
     entry["submissions"].append(submission)
     save_json(DB_PATH, DB)
 
+    summary = format_submission_summary(submission["categories"], parsed)
+
     covered = covered_rounds(entry)
     missing_rounds = sorted(ALL_ROUNDS - covered)
 
     if missing_rounds:
         missing_rounds_str = ", ".join(str(m) for m in missing_rounds)
         await interaction.followup.send(
+            f"{summary}\n\n"
             f"Recorded rounds {sorted(parsed)} ({', '.join(used_categories)})."
             f"{missing_cat_str} Still missing rounds: {missing_rounds_str}.",
             ephemeral=True
@@ -380,13 +401,15 @@ async def clash(interaction: discord.Interaction, rounds: str):
 
     if conflicts:
         await interaction.followup.send(
+            f"{summary}\n\n"
             f"All 4 rounds covered. CSV posted to {target.mention}. "
-            f"Conflicts detected in rounds {sorted(conflicts.keys())} — check the output channel.",
+            f"Conflicts detected in rounds {sorted(conflicts.keys())}",
             ephemeral=True
         )
     else:
         await interaction.followup.send(
-            f"All 4 rounds covered. CSV posted to {target.mention} with no conflicts.",
+            f"{summary}\n\n"
+            f"All 4 rounds covered. CSV posted with no conflicts.",
             ephemeral=True
         )
 
@@ -417,14 +440,33 @@ async def clash_participants(interaction: discord.Interaction):
     await interaction.response.send_message(f"{summary}\n{detail}", ephemeral=True)
 
 
-@bot.tree.command(name="reset-db", description="Clear the clash database")
+@bot.tree.command(name="reset-db", description="Archive the clash database and start fresh")
 async def reset_db(interaction: discord.Interaction):
     if not is_owner(interaction):
         await interaction.response.send_message("Only the bot owner can do this.", ephemeral=True)
         return
+
+    archive_dir = Path("./archive")
+    archive_dir.mkdir(parents=True, exist_ok=True)
+
+    if DB_PATH.exists():
+        timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+        archive_path = archive_dir / f"clash_db_{timestamp}.json"
+        shutil.copy2(DB_PATH, archive_path)
+    else:
+        archive_path = None
+
     DB.clear()
     save_json(DB_PATH, DB)
-    await interaction.response.send_message("Clash database cleared.", ephemeral=True)
+
+    if archive_path is not None:
+        await interaction.response.send_message(
+            f"Clash database archived to `{archive_path.name}` and cleared.",
+            ephemeral=True
+        )
+    else:
+        await interaction.response.send_message("No existing database file to archive. Database cleared.", ephemeral=True)
+
 
 
 @bot.event
