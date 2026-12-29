@@ -7,6 +7,7 @@ from discord import app_commands
 from discord.ext import commands
 from pathlib import Path
 from datetime import datetime
+from typing import Union
 from dotenv import load_dotenv
 
 from ocr import PlayerData, process_image, make_rec_only_ocr, ANCHOR_ROIS
@@ -56,6 +57,18 @@ def is_owner(interaction: discord.Interaction) -> bool:
     return OWNER_ID == 0 or interaction.user.id == OWNER_ID
 
 
+async def resolve_channel(channel_id):
+    if not channel_id:
+        return None
+    ch = bot.get_channel(channel_id)
+    if ch is not None:
+        return ch
+    try:
+        return await bot.fetch_channel(channel_id)
+    except (discord.NotFound, discord.Forbidden):
+        return None
+
+
 @bot.event
 async def on_ready():
     global rec_model
@@ -74,10 +87,13 @@ async def on_ready():
         print(f"Slash command sync failed: {e}")
 
 
-@bot.tree.command(name="input-channel", description="Set the channel where submissions are accepted")
-@app_commands.describe(channel="The channel to accept submissions from")
+@bot.tree.command(name="input-channel", description="Set the channel or thread where submissions are accepted")
+@app_commands.describe(channel="The channel or thread to accept submissions from")
 @app_commands.default_permissions(manage_channels=True)
-async def input_channel(interaction: discord.Interaction, channel: discord.TextChannel):
+async def input_channel(
+    interaction: discord.Interaction,
+    channel: Union[discord.TextChannel, discord.Thread],
+):
     if not is_owner(interaction):
         await interaction.response.send_message("Only the bot owner can do this.", ephemeral=True)
         return
@@ -86,10 +102,13 @@ async def input_channel(interaction: discord.Interaction, channel: discord.TextC
     await interaction.response.send_message(f"Input channel set to {channel.mention}", ephemeral=True)
 
 
-@bot.tree.command(name="output-channel", description="Set the channel where the bot posts results")
-@app_commands.describe(channel="The channel to post results to")
+@bot.tree.command(name="output-channel", description="Set the channel or thread where the bot posts results")
+@app_commands.describe(channel="The channel or thread to post results to")
 @app_commands.default_permissions(manage_channels=True)
-async def output_channel(interaction: discord.Interaction, channel: discord.TextChannel):
+async def output_channel(
+    interaction: discord.Interaction,
+    channel: Union[discord.TextChannel, discord.Thread],
+):
     if not is_owner(interaction):
         await interaction.response.send_message("Only the bot owner can do this.", ephemeral=True)
         return
@@ -103,8 +122,8 @@ async def show_config(interaction: discord.Interaction):
     if not is_owner(interaction):
         await interaction.response.send_message("Only the bot owner can do this.", ephemeral=True)
         return
-    in_ch = bot.get_channel(CONFIG.get("input_channel_id") or 0)
-    out_ch = bot.get_channel(CONFIG.get("output_channel_id") or 0)
+    in_ch = await resolve_channel(CONFIG.get("input_channel_id"))
+    out_ch = await resolve_channel(CONFIG.get("output_channel_id"))
     await interaction.response.send_message(
         f"Input channel:  {in_ch.mention if in_ch else 'not set'}\n"
         f"Output channel: {out_ch.mention if out_ch else 'not set'}",
@@ -250,6 +269,7 @@ async def fetch_last_user_images(channel, user_id, max_scan=5):
             return imgs
     return []
 
+
 @bot.tree.command(name="clash", description="Submit a character for specific rounds")
 @app_commands.describe(rounds="Rounds you're using this character for, e.g. 1,3,4")
 async def clash(interaction: discord.Interaction, rounds: str):
@@ -258,9 +278,14 @@ async def clash(interaction: discord.Interaction, rounds: str):
         return
 
     in_id = CONFIG.get("input_channel_id")
-    if in_id and interaction.channel_id != in_id:
-        await interaction.response.send_message(f"Please use this command in <#{in_id}>.", ephemeral=True)
-        return
+    if in_id:
+        ch = interaction.channel
+        in_thread = isinstance(ch, discord.Thread) and ch.parent_id == in_id
+        if ch.id != in_id and not in_thread:
+            await interaction.response.send_message(
+                f"Please use this command in <#{in_id}> or its threads.", ephemeral=True
+            )
+            return
 
     await interaction.response.defer(ephemeral=True)
 
@@ -345,7 +370,7 @@ async def clash(interaction: discord.Interaction, rounds: str):
         return
 
     out_id = CONFIG.get("output_channel_id")
-    target = bot.get_channel(out_id) if out_id else interaction.channel
+    target = await resolve_channel(out_id) if out_id else interaction.channel
     if target is None:
         await interaction.followup.send("Output channel not found. Check /output-channel.", ephemeral=True)
         return
